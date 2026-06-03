@@ -30,7 +30,9 @@ with st.expander("⚙️ Configuración", expanded=True):
         pass
 
     c1, c2, c3, c4 = st.columns(4)
-    api_key = c1.text_input("Gemini API Key", value=os.environ.get("GEMINI_API_KEY",""), type="password")
+    with c1:
+        api_key = st.text_input("Gemini API Key", value=os.environ.get("GEMINI_API_KEY",""), type="password")
+        st.caption("[🔑 Obtené tu API key en Google AI Studio →](https://aistudio.google.com/api-keys?project=gen-lang-client-0597473435)")
     model   = c2.selectbox("Modelo Gemini", ["gemini-2.5-flash","gemini-2.5-pro","gemini-2.0-flash"])
     min_area = c3.slider("Área mín. producto (%)", 0.01, 1.0, 0.08, 0.01)
     max_area = c4.slider("Área máx. (%)", 2.0, 25.0, 18.0, 1.0)
@@ -42,7 +44,7 @@ with st.expander("⚙️ Configuración", expanded=True):
     c7.metric("Imágenes", len(images))
 
     if not api_key:
-        st.info("Ingresá la API key de Gemini.")
+        st.info("Ingresá la API key de Gemini. [Obtené una gratis en Google AI Studio →](https://aistudio.google.com/api-keys?project=gen-lang-client-0597473435)")
         st.stop()
 
 # ── Botones ───────────────────────────────────────────────────────────────────
