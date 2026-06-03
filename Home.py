@@ -1,3 +1,8 @@
+import warnings
+import logging
+warnings.filterwarnings("ignore", category=UserWarning, module="transformers")
+logging.getLogger("transformers").setLevel(logging.ERROR)
+
 import streamlit as st
 from pathlib import Path
 

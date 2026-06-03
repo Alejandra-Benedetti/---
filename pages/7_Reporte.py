@@ -62,7 +62,7 @@ with tab_desc:
             with st.expander(f"📷 {Path(img_path).name}"):
                 c1, c2 = st.columns([1, 2])
                 with c1:
-                    st.image(Image.open(img_path), use_column_width=True)
+                    st.image(Image.open(img_path), width='stretch')
                 with c2:
                     st.write(desc)
                     if df is not None:
@@ -185,4 +185,4 @@ with tab_summary:
                     "Max": round(s.max(), 3),
                 })
         if rows:
-            st.dataframe(pd.DataFrame(rows), use_container_width=True)
+            st.dataframe(pd.DataFrame(rows), width='stretch')

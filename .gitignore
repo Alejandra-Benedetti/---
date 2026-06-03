@@ -10,3 +10,9 @@ data/exports/
 *.pt
 *.onnx
 .streamlit/
+
+# Datos grandes / personales
+Fotos/
+*.pdf
+guia_de_estudio.html
+.Rhistory

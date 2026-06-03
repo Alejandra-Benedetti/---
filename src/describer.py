@@ -4,6 +4,10 @@ import requests
 from pathlib import Path
 from config import QWEN_MODEL, OLLAMA_URL, CACHE_DIR
 
+def _safe_stem(s):
+    return re.sub(r"[^A-Za-z0-9\-_.]", "_", s)
+
+
 
 class ImageDescriber:
     def __init__(self, model: str = QWEN_MODEL, url: str = OLLAMA_URL):
@@ -24,7 +28,7 @@ class ImageDescriber:
 
     def describe(self, image_path: str | Path, stats: dict | None = None) -> str:
         image_path = Path(image_path)
-        cache_file = CACHE_DIR / f"desc_{image_path.stem}.txt"
+        cache_file = CACHE_DIR / f"desc_{_safe_stem(image_path.stem)}.txt"
         if cache_file.exists():
             return cache_file.read_text(encoding="utf-8")
 

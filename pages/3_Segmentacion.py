@@ -34,7 +34,7 @@ with st.expander("⚙️ Configuración", expanded=True):
         n_process = 1
         st.info(f"Solo hay {len(images)} imagen disponible.")
 
-if st.button("🚀 Ejecutar Segmentación SAM2", type="primary", use_container_width=True):
+if st.button("🚀 Ejecutar Segmentación SAM2", type="primary", width='stretch'):
     try:
         from src.segmentor import ImageSegmentor
         seg = ImageSegmentor()
@@ -85,9 +85,9 @@ if st.session_state["segmentations"]:
 
         col1, col2 = st.columns(2)
         with col1:
-            st.image(img_rgb, caption="Original", use_column_width=True)
+            st.image(img_rgb, caption="Original", width='stretch')
         with col2:
-            st.image(overlay, caption=f"Segmentado — {seg_data['num_masks']} máscaras", use_column_width=True)
+            st.image(overlay, caption=f"Segmentado — {seg_data['num_masks']} máscaras", width='stretch')
 
         # Per-mask stats
         if seg_data["masks"]:
@@ -96,5 +96,5 @@ if st.session_state["segmentations"]:
             import pandas as pd
             st.dataframe(
                 pd.DataFrame({"Máscara": range(1, len(areas)+1), "Área (px)": areas}),
-                use_container_width=True
+                width='stretch'
             )

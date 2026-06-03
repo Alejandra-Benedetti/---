@@ -47,7 +47,7 @@ with tab_train:
         up = st.file_uploader("Sube CSV o Excel con la columna objetivo", type=["csv", "xlsx"])
         if up:
             ext_df = pd.read_excel(up) if up.name.endswith(".xlsx") else pd.read_csv(up)
-            st.dataframe(ext_df.head(), use_container_width=True)
+            st.dataframe(ext_df.head(), width='stretch')
             target_col = st.selectbox("Columna objetivo", ext_df.columns.tolist())
             if len(ext_df) >= len(df):
                 target_series = ext_df[target_col].iloc[:len(df)].reset_index(drop=True)
@@ -100,7 +100,7 @@ with tab_train:
                 color=imp.values, color_continuous_scale="Blues",
             )
             fig.update_layout(yaxis=dict(autorange="reversed"), height=500)
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width='stretch')
 
 # ── Tab 2: SHAP ───────────────────────────────────────────────────────────────
 with tab_shap:
@@ -140,7 +140,7 @@ with tab_shap:
                 "Variable": predictor.feature_names,
                 "SHAP medio |val|": mean_shap,
             }).sort_values("SHAP medio |val|", ascending=False).head(20)
-            st.dataframe(shap_df.reset_index(drop=True), use_container_width=True)
+            st.dataframe(shap_df.reset_index(drop=True), width='stretch')
 
 # ── Tab 3: Predictions ────────────────────────────────────────────────────────
 with tab_pred:
@@ -159,7 +159,7 @@ with tab_pred:
             fig = px.histogram(pred_df, x="prediccion", nbins=20,
                                title="Distribución de Predicciones",
                                color_discrete_sequence=["#9C27B0"])
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width='stretch')
         with col2:
             fig2 = px.bar(
                 pred_df.sort_values("prediccion", ascending=False).head(20),
@@ -168,9 +168,9 @@ with tab_pred:
                 color="prediccion", color_continuous_scale="Purples",
             )
             fig2.update_xaxes(tickangle=45)
-            st.plotly_chart(fig2, use_container_width=True)
+            st.plotly_chart(fig2, width='stretch')
 
         st.dataframe(
             pred_df.sort_values("prediccion", ascending=False).reset_index(drop=True),
-            use_container_width=True,
+            width='stretch',
         )

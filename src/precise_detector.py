@@ -1,3 +1,4 @@
+import re
 """
 Módulo de detección precisa para imágenes de góndola/estantería.
 
@@ -17,6 +18,10 @@ import json
 from pathlib import Path
 from scipy import ndimage as ndi
 from config import CACHE_DIR
+
+def _safe_stem(s):
+    return re.sub(r"[^A-Za-z0-9\-_.]", "_", s)
+
 
 
 # ── SAHI detector ─────────────────────────────────────────────────────────────
@@ -47,7 +52,7 @@ class SahiDetector:
     def detect(self, image_path: str | Path) -> dict:
         from sahi.predict import get_sliced_prediction
         image_path = Path(image_path)
-        cache_file = CACHE_DIR / f"sahi_{image_path.stem}.json"
+        cache_file = CACHE_DIR / f"sahi_{_safe_stem(image_path.stem)}.json"
 
         if cache_file.exists():
             return json.loads(cache_file.read_text(encoding="utf-8"))

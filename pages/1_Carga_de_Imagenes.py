@@ -43,7 +43,7 @@ with tab_project:
 
         col1, col2 = st.columns(2)
         with col1:
-            if st.button("✅ Cargar TODAS las fotos del proyecto", type="primary", use_container_width=True):
+            if st.button("✅ Cargar TODAS las fotos del proyecto", type="primary", width='stretch'):
                 added = 0
                 for f in fotos:
                     dest = INPUT_DIR / f.name
@@ -56,7 +56,7 @@ with tab_project:
                 st.rerun()
         with col2:
             sample_n = st.number_input("O carga una muestra aleatoria de N imágenes", 5, len(fotos), min(20, len(fotos)))
-            if st.button("Cargar muestra", use_container_width=True):
+            if st.button("Cargar muestra", width='stretch'):
                 import random
                 sample = random.sample(fotos, int(sample_n))
                 added = 0
@@ -110,6 +110,6 @@ with tab_view:
             cols = st.columns(cols_per_row)
             for col, img_path in zip(cols, images[row_start:row_start + cols_per_row]):
                 with col:
-                    st.image(PILImage.open(img_path), caption=Path(img_path).name[:25], use_column_width=True)
+                    st.image(PILImage.open(img_path), caption=Path(img_path).name[:25], width='stretch')
     else:
         st.info("No hay imágenes cargadas. Usa las pestañas anteriores para cargar imágenes.")

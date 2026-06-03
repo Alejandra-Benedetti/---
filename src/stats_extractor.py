@@ -1,3 +1,4 @@
+import re
 import cv2
 import numpy as np
 import json
@@ -9,12 +10,16 @@ from PIL import Image
 import pandas as pd
 from config import HISTOGRAM_BINS, CACHE_DIR
 
+def _safe_stem(s):
+    return re.sub(r"[^A-Za-z0-9\-_.]", "_", s)
+
+
 
 class StatisticalExtractor:
 
     def extract(self, image_path: str | Path) -> dict:
         image_path = Path(image_path)
-        cache_file = CACHE_DIR / f"stats_{image_path.stem}.json"
+        cache_file = CACHE_DIR / f"stats_{_safe_stem(image_path.stem)}.json"
 
         if cache_file.exists():
             return json.loads(cache_file.read_text(encoding="utf-8"))
@@ -126,6 +131,21 @@ class StatisticalExtractor:
         feat["spatial_variance"] = float(np.var(grid_means))
         feat["aspect_ratio"] = float(w / h)
         return feat
+
+    def extract_from_array(self, img_bgr: np.ndarray, name: str = "aug") -> dict:
+        """Extrae features desde un array numpy (imágenes aumentadas en memoria)."""
+        img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+        img_gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+        img_hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+        h, w = img_gray.shape
+        features: dict = {"image_name": name, "width": w, "height": h}
+        features.update(self._color_stats(img_rgb))
+        features.update(self._intensity_stats(img_gray))
+        features.update(self._hsv_stats(img_hsv))
+        features.update(self._texture_features(img_gray))
+        features.update(self._edge_features(img_gray))
+        features.update(self._spatial_features(img_rgb))
+        return features
 
     def extract_batch(self, image_paths: list, progress_cb=None) -> pd.DataFrame:
         rows = []

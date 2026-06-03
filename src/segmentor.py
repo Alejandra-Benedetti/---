@@ -1,8 +1,13 @@
+import re
 import cv2
 import numpy as np
 import pickle
 from pathlib import Path
 from config import SAM_MODEL, CACHE_DIR
+
+def _safe_stem(s):
+    return re.sub(r"[^A-Za-z0-9\-_.]", "_", s)
+
 
 
 class ImageSegmentor:
@@ -20,7 +25,7 @@ class ImageSegmentor:
     def segment(self, image_path: str | Path, bboxes: list | None = None) -> dict:
         image_path = Path(image_path)
         suffix = "_bbox" if bboxes else "_auto"
-        cache_file = CACHE_DIR / f"seg_{image_path.stem}{suffix}.pkl"
+        cache_file = CACHE_DIR / f"seg_{_safe_stem(image_path.stem)}{suffix}.pkl"
 
         if cache_file.exists():
             with open(cache_file, "rb") as f:

@@ -1,0 +1,804 @@
+---
+title: "Sistema de Análisis Estadístico de Imágenes Digitales de Productos"
+subtitle: "Documentación Técnica y Conceptual del Proyecto de Grado"
+author: "Alejandra Benedetti"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 4
+    toc_float: true
+    theme: flatly
+    highlight: tango
+    number_sections: true
+    df_print: paged
+  pdf_document:
+    toc: true
+    toc_depth: 4
+    number_sections: true
+    latex_engine: xelatex
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.align = "center", fig.width = 8, fig.height = 5)
+```
+
+---
+
+# Introducción y Contexto del Proyecto
+
+## ¿De qué trata el proyecto?
+
+### Explicación simple
+
+Imaginá que tenés una ferretería con muchos estantes llenos de productos: pinturas, herramientas, pegamentos, materiales de construcción. Cada día, algunos productos se venden más que otros. La pregunta es: **¿hay algo en la forma en que se ven esos productos en la foto que nos diga cuál va a vender más?**
+
+Este proyecto usa computadoras para "mirar" fotos de las góndolas de la ferretería, contar cuántos productos hay, medir características de esas fotos (qué tan brillante es, qué colores tiene, qué tan ordenado está el estante) y luego intentar predecir cuáles imágenes corresponden a puntos de venta con más ventas.
+
+### Explicación técnica
+
+El proyecto implementa un **pipeline de visión por computadora y aprendizaje automático supervisado** que:
+
+1. Procesa imágenes digitales de góndolas de ferretería mediante técnicas de detección de objetos, segmentación semántica y extracción de características visuales
+2. Construye un vector de características estadísticas ($\mathbf{x}_i \in \mathbb{R}^{50+}$) para cada imagen $i$
+3. Entrena un modelo de ensamble de árboles de decisión (XGBoost) que aprende la función $f: \mathbb{R}^{50+} \rightarrow \mathbb{R}$ mapeando características visuales a una variable objetivo (ventas u otra métrica)
+4. Aplica SHAP (SHapley Additive exPlanations) para descomponer cada predicción en contribuciones individuales de variables
+
+---
+
+# Datos del Proyecto
+
+## ¿Qué imágenes se usan?
+
+### Explicación simple
+
+Se usan aproximadamente **102 fotos** sacadas con WhatsApp de los estantes de una ferretería. Las fotos son como las que tomaría cualquier persona con el celular: algunas torcidas, con diferente luz, algunos productos tapados por otros, algunas tomadas desde arriba y otras de frente.
+
+### Explicación técnica
+
+**Universo de imágenes:** $n = 102$ imágenes JPEG capturadas en condiciones no controladas.
+
+**Características del conjunto de datos:**
+
+| Característica | Descripción |
+|---|---|
+| Formato | JPEG (WhatsApp, ~3 MB/imagen) |
+| Resolución | Variable (~3000×4000 px) |
+| Condiciones | Iluminación natural variable, ángulos múltiples |
+| Problema de clase | Imbalance posible según punto de venta |
+
+**Desafíos estadísticos del conjunto:**
+
+- **Alta varianza intra-clase**: mismos productos con diferente apariencia visual
+- **Correlación espacial**: productos adyacentes comparten características de iluminación
+- **Sesgo de captura**: fotos tomadas sin protocolo estandarizado → distribución no uniforme de condiciones
+
+La variable objetivo puede ser cualquier métrica continua: ventas mensuales, unidades vendidas, margen de contribución.
+
+```r
+# Ejemplo de lectura en R para análisis exploratorio
+library(tidyverse)
+df <- read_csv("data/exports/estadisticas.csv")
+glimpse(df)
+summary(df)
+```
+
+---
+
+# Preprocesamiento de Imágenes
+
+## ¿Qué es preprocesar una imagen?
+
+### Explicación simple
+
+Antes de que la computadora "mire" la foto, la preparamos para que sea más fácil de analizar. Es como cuando uno ajusta el brillo y contraste de una foto en el celular antes de subirla, pero de forma automática y científica.
+
+Hacemos tres cosas:
+
+1. **Mejorar la iluminación** de forma pareja en toda la foto (algunas partes muy oscuras, otras muy brillantes)
+2. **Reducir el ruido** (esos puntitos o granos que se ven en fotos tomadas con poca luz)
+3. **Corregir la inclinación** de la foto si está muy torcida
+
+### Explicación técnica
+
+#### Corrección de Iluminación: CLAHE
+
+**CLAHE** (Contrast Limited Adaptive Histogram Equalization) opera sobre el canal $L$ del espacio de color **LAB** (Lightness, A, B).
+
+**¿Por qué LAB?** El espacio LAB desacopla luminancia ($L$) de crominancia ($A$, $B$), permitiendo ecualizar solo el brillo sin distorsionar los colores.
+
+El histograma local de intensidades se ecualiza dentro de tiles de $8 \times 8$ píxeles con `clipLimit = 2.0` para evitar amplificación excesiva de ruido:
+
+$$H_{eq}(x) = \text{round}\left(\frac{CDF(x) - CDF_{min}}{(M \times N) - CDF_{min}} \times (L-1)\right)$$
+
+donde $CDF$ es la función de distribución acumulada de intensidades, $M \times N$ el tamaño del tile, y $L=256$ los niveles de gris.
+
+```python
+# Python — implementación en src/preprocessor.py
+lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
+clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+lab[:, :, 0] = clahe.apply(lab[:, :, 0])
+img_mejorado = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+```
+
+#### Reducción de Ruido: Filtro Bilateral
+
+El **filtro bilateral** es un filtro no lineal que promedia píxeles vecinos ponderando tanto la **distancia espacial** como la **similitud de intensidad**:
+
+$$I_{filtrado}(p) = \frac{1}{W_p} \sum_{q \in \Omega} I(q) \cdot f_r(\|I(p) - I(q)\|) \cdot g_s(\|p - q\|)$$
+
+donde:
+- $g_s$: kernel gaussiano espacial (parámetro $\sigma_s = 75$)
+- $f_r$: kernel gaussiano de rango/intensidad (parámetro $\sigma_r = 75$)
+- $W_p$: factor de normalización
+
+**Ventaja sobre el filtro gaussiano simple**: preserva los bordes de los productos mientras suaviza el ruido de fondo.
+
+```python
+# Python — aplicado con kernel 9x9
+img_denoised = cv2.bilateralFilter(img, d=9, sigmaColor=75, sigmaSpace=75)
+```
+
+#### Corrección de Orientación: Transformada de Hough
+
+Para imágenes inclinadas, se detectan líneas dominantes con **Hough Lines probabilístico** (HoughLinesP):
+
+$$\rho = x \cos\theta + y \sin\theta$$
+
+El ángulo dominante $\hat{\theta}$ se estima como la **mediana** de los ángulos de todas las líneas detectadas (estimador robusto ante outliers). Si $|\hat{\theta}| > 1°$, se aplica una rotación afín:
+
+```python
+# Python — rotación de corrección
+M = cv2.getRotationMatrix2D((w/2, h/2), angulo_mediana, escala=1.0)
+img_corregida = cv2.warpAffine(img, M, (w, h), borderMode=cv2.BORDER_REFLECT)
+```
+
+---
+
+# Detección de Productos
+
+## ¿Qué significa "detectar" un producto?
+
+### Explicación simple
+
+Detectar significa que la computadora mira la foto y dibuja un rectángulo alrededor de cada producto que encuentra. Es como cuando buscamos objetos en una imagen y los marcamos con un cuadrado. Usamos tres métodos diferentes al mismo tiempo para estar más seguros de no perder ningún producto.
+
+### Explicación técnica
+
+Se implementan **tres estrategias de detección independientes** que luego se fusionan:
+
+## YOLOv11 — Detección por Red Neuronal Convolucional
+
+### Explicación simple
+
+YOLO (You Only Look Once) es una red neuronal que "mira" la foto una sola vez y detecta dónde hay objetos. Fue entrenada por otras personas con millones de fotos para reconocer 80 tipos de objetos comunes (personas, autos, botellas, etc.). Nosotros la usamos aunque los productos de ferretería no están en su lista original, porque igual es buena para encontrar objetos rectangulares en estantes.
+
+### Explicación técnica
+
+**YOLOv11s** es una red convolucional de detección de objetos en tiempo real. Divide la imagen en una grilla $S \times S$ y para cada celda predice $B$ bounding boxes con:
+
+$$\hat{y} = [x, y, w, h, \text{conf}] \times B + C \text{ clases}$$
+
+donde $(x, y)$ es el centro del box, $(w, h)$ su tamaño normalizado, $\text{conf} = P(\text{objeto}) \times IoU$, y $C = 80$ clases COCO.
+
+**Parámetros críticos:**
+
+| Parámetro | Valor | Justificación |
+|---|---|---|
+| `conf_threshold` | 0.08 | Bajo para no perder productos no-COCO |
+| `iou_threshold` | 0.40 | NMS: elimina duplicados con overlap > 40% |
+| Modelo | `yolo11s.pt` | Balance precisión/velocidad CPU |
+
+**Non-Maximum Suppression (NMS):** cuando dos boxes detectan el mismo objeto, se elimina el de menor confianza si su $IoU > 0.40$:
+
+$$IoU(A,B) = \frac{|A \cap B|}{|A \cup B|}$$
+
+```python
+# Python — detección YOLO
+from ultralytics import YOLO
+model = YOLO("yolo11s.pt")
+results = model(imagen, conf=0.08, iou=0.40, verbose=False)
+```
+
+## SAHI — Detección en Imágenes Densas
+
+### Explicación simple
+
+SAHI (Slicing Aided Hyper Inference) divide la foto en trozos pequeños y analiza cada trozo por separado. Es como cuando uno mira una foto grande con una lupa: vas desplazando la lupa por toda la imagen para no perderte nada pequeño. Al final, une todos los resultados.
+
+### Explicación técnica
+
+**SAHI** resuelve el problema de objetos pequeños en imágenes de alta resolución. El proceso es:
+
+1. Divide la imagen en tiles de $512 \times 512$ px con $20\%$ de overlap
+2. Ejecuta YOLO en cada tile independientemente
+3. Re-proyecta las coordenadas al espacio de la imagen original
+4. Aplica **NMM** (Non-Maximum Merging) en vez de NMS estándar
+
+**¿Por qué NMM sobre NMS?** NMS descarta boxes que se solapan aunque sean objetos distintos (problema grave en góndolas densas). NMM fusiona boxes solapados usando la métrica **IOS** (Intersection over Smaller area):
+
+$$IOS(A, B) = \frac{|A \cap B|}{\min(|A|, |B|)}$$
+
+Si $IOS > 0.5$, se fusionan en lugar de descartarse.
+
+```python
+# Python — predicción SAHI
+from sahi.predict import get_sliced_prediction
+result = get_sliced_prediction(
+    imagen_path, modelo_sahi,
+    slice_height=512, slice_width=512,
+    overlap_height_ratio=0.2, overlap_width_ratio=0.2,
+    postprocess_type="NMM",
+    postprocess_match_metric="IOS",
+    postprocess_match_threshold=0.5
+)
+```
+
+## SAM2 — Segmentación Automática
+
+### Explicación simple
+
+SAM2 (Segment Anything Model 2) es diferente a YOLO: en vez de solo dibujar rectángulos, dibuja el contorno exacto de cada objeto, como si lo recortara con tijeras. Además, no necesita saber qué tipo de objeto es: detecta todo lo que parezca un objeto separado del fondo.
+
+### Explicación técnica
+
+**SAM2** (Meta AI, 2024) es un modelo de segmentación fundacional que genera **máscaras binarias** $M_i \in \{0,1\}^{H \times W}$ para cada objeto visible sin supervisión de clase.
+
+**Post-procesamiento geométrico** para filtrar masks que no son productos:
+
+| Filtro | Criterio | Justificación |
+|---|---|---|
+| Área mínima | $\frac{\sum M_i}{H \times W} > 0.08\%$ | Elimina ruido de píxeles |
+| Área máxima | $\frac{\sum M_i}{H \times W} < 18\%$ | Elimina fondo/estante |
+| Aspect ratio | $0.10 < \frac{w_{bbox}}{h_{bbox}} < 10$ | Elimina líneas y marcas |
+| Solidez | $\frac{\text{área\_máscara}}{\text{área\_convex\_hull}} > 0.30$ | Elimina formas irregulares |
+
+**Separación de objetos agrupados con Watershed:**
+
+Para máscaras grandes ($> 4\%$ del área), se aplica la **transformada de distancia euclidiana** y el algoritmo **Watershed** para separar productos que SAM2 detectó como uno solo:
+
+$$d(p) = \min_{q \in \text{fondo}} \|p - q\|_2$$
+
+Los máximos locales de $d(p)$ (separados al menos 22px) son los centros de objetos individuales. Watershed "inunda" la imagen desde esos puntos hasta encontrar las fronteras naturales.
+
+```python
+# Python — separación con Watershed
+from skimage.segmentation import watershed
+from skimage.feature import peak_local_max
+dist = ndi.distance_transform_edt(mascara)
+coords = peak_local_max(dist, min_distance=22)
+markers = np.zeros_like(mascara, dtype=np.int32)
+for i, (y, x) in enumerate(coords):
+    markers[y, x] = i + 1
+etiquetas = watershed(-dist, markers, mask=mascara)
+```
+
+---
+
+# Fusión Cross-Model
+
+## ¿Por qué fusionar tres detectores?
+
+### Explicación simple
+
+Cada método de detección puede equivocarse de formas diferentes. YOLO puede fallar con objetos pequeños; SAM2 puede juntar dos productos en uno; SAHI puede dar falsos positivos. Si los **tres métodos están de acuerdo** en que hay un producto en cierta zona, es casi seguro que hay un producto ahí. Si solo uno lo ve, es menos confiable.
+
+### Explicación técnica
+
+La fusión implementa **validación cruzada por consenso**: una detección es válida si está confirmada por $\geq 2$ modelos con $IoU \geq 0.30$.
+
+**Algoritmo de fusión:**
+
+```
+Para cada par (detección_i de modelo_A, detección_j de modelo_B):
+    Si IoU(bbox_i, bbox_j) ≥ 0.30:
+        votos_i += 1
+        votos_j += 1
+
+Mantener detecciones con votos ≥ 2 OR fuente = SAM2
+Aplicar NMS final con IoU_thr = 0.30
+```
+
+**Nivel de confianza del conteo final:**
+
+| Modelos activos con detecciones | Confianza |
+|---|---|
+| 3 modelos | Alta (verde) |
+| 2 modelos | Media (naranja) |
+| 1 modelo | Baja (azul) |
+
+**Conteo final:** número de detecciones fusionadas. Si fusión da 0, se usa la mediana de los tres conteos individuales.
+
+---
+
+# Embeddings Visuales
+
+## ¿Qué es un embedding?
+
+### Explicación simple
+
+Un embedding es como un "código de ADN" de una imagen. Cada foto se convierte en una lista de 768 números que capturan su esencia visual: qué colores tiene, qué formas, qué texturas. Dos fotos de productos similares tendrán listas de números parecidas; fotos de cosas distintas tendrán listas muy diferentes.
+
+### Explicación técnica
+
+**SigLIP2** (`google/siglip-base-patch16-224`) es un modelo de aprendizaje contrastivo visión-lenguaje. Genera embeddings de imágenes $\mathbf{v} \in \mathbb{R}^{768}$ entrenados para ser similares (en coseno) a los embeddings de texto que describen la imagen.
+
+**Arquitectura:** Vision Transformer (ViT-B/16) — divide la imagen en parches de $16 \times 16$ px, los procesa con atención multi-cabeza y produce un vector de 768 dimensiones.
+
+**Normalización L2:**
+
+$$\hat{\mathbf{v}} = \frac{\mathbf{v}}{\|\mathbf{v}\|_2}$$
+
+Después de normalizar, la similitud coseno equivale al producto punto:
+
+$$\text{sim}(\mathbf{v}_i, \mathbf{v}_j) = \hat{\mathbf{v}}_i \cdot \hat{\mathbf{v}}_j \in [-1, 1]$$
+
+```python
+# Python — extracción de embedding
+from transformers import AutoProcessor, AutoModel
+processor = AutoProcessor.from_pretrained("google/siglip-base-patch16-224")
+model = AutoModel.from_pretrained("google/siglip-base-patch16-224")
+inputs = processor(images=imagen_pil, return_tensors="pt")
+embedding = model.get_image_features(**inputs)
+embedding_norm = embedding / embedding.norm()
+```
+
+## Clasificación Zero-Shot
+
+### Explicación simple
+
+Zero-shot significa que el sistema puede reconocer categorías de productos **sin haber sido entrenado con ejemplos de esas categorías**. Le decimos las categorías en texto ("lata de pintura", "herramienta manual") y el modelo compara la foto con cada descripción textual para ver cuál se parece más.
+
+### Explicación técnica
+
+Para cada crop detectado $\mathbf{v}_i$ y cada categoría de texto $\mathbf{t}_k$:
+
+$$\hat{k}_i = \arg\max_k \; \hat{\mathbf{v}}_i \cdot \hat{\mathbf{t}}_k$$
+
+donde $\hat{\mathbf{t}}_k$ es el embedding normalizado del texto de la categoría $k$.
+
+**Categorías configurables del sistema:**
+- "producto en estantería de ferretería"
+- "lata o envase de pintura"
+- "herramienta manual"
+- "producto de limpieza o químico"
+- "material de construcción o fijación"
+- "fondo, pared o estante vacío"
+
+## Clustering con FAISS
+
+### Explicación simple
+
+FAISS agrupa las imágenes similares entre sí. Si tenés 100 fotos y pedís 5 grupos, te va a poner en el mismo grupo las fotos que se parecen visualmente: todas las de góndolas de pinturas juntas, las de herramientas juntas, etc.
+
+### Explicación técnica
+
+**FAISS K-means** en el espacio de embeddings normalizados minimiza la distancia euclídea intra-cluster (equivalente a maximizar la similitud coseno para vectores normalizados):
+
+$$J = \sum_{k=1}^{K} \sum_{i \in C_k} \|\hat{\mathbf{v}}_i - \boldsymbol{\mu}_k\|^2$$
+
+**Búsqueda de vecinos más cercanos** con `IndexFlatIP` (inner product):
+
+```python
+# Python — construcción del índice y búsqueda
+import faiss
+index = faiss.IndexFlatIP(768)  # 768 dimensiones
+index.add(embeddings_normalizados)  # (n_imagenes, 768)
+distancias, indices = index.search(query_embedding, k=5)  # top-5
+```
+
+---
+
+# Extracción de Variables Estadísticas
+
+## ¿Qué son las variables estadísticas?
+
+### Explicación simple
+
+En vez de que la computadora analice directamente los millones de píxeles de una foto, primero calculamos números que resumen la foto: qué tan brillante es en promedio, qué tan variable es el color, qué tan nítidos son los bordes, etc. Esto produce una tabla donde cada fila es una foto y cada columna es un número que la describe.
+
+### Explicación técnica
+
+Se extraen **50+ características** por imagen organizadas en 6 grupos:
+
+## Variables de Color (RGB)
+
+Para cada canal $c \in \{R, G, B\}$ sobre los $N = H \times W$ píxeles:
+
+| Variable | Fórmula | Interpretación |
+|---|---|---|
+| $\mu_c$ | $\frac{1}{N}\sum_{i=1}^{N} I_c(i)$ | Color promedio del canal |
+| $\sigma_c$ | $\sqrt{\frac{1}{N}\sum(I_c - \mu_c)^2}$ | Variabilidad del color |
+| $\text{skew}_c$ | $\frac{\mu_3}{\sigma^3}$ (momento central) | Asimetría de la distribución |
+| $\text{kurt}_c$ | $\frac{\mu_4}{\sigma^4} - 3$ (exceso) | Peso de colas / valores extremos |
+| $\text{ratio}_c$ | $\frac{\mu_c}{\mu_R + \mu_G + \mu_B}$ | Proporción del canal en el total |
+
+## Variables de Intensidad (Escala de Grises)
+
+Sobre la imagen en escala de grises $I_g$:
+
+| Variable | Descripción técnica |
+|---|---|
+| `mean_intensity` | $\mathbb{E}[I_g]$ |
+| `std_intensity` | $\text{std}(I_g)$ |
+| `median_intensity` | $\text{mediana}(I_g)$ — robusto a outliers |
+| `entropy` | $H = -\sum p_i \log_2 p_i$ — información de Shannon |
+| `iqr_intensity` | $Q_{75} - Q_{25}$ — rango intercuartílico |
+| `cv_intensity` | $\frac{\sigma}{\mu}$ — coeficiente de variación |
+| `skew_intensity` | Tercer momento estandarizado |
+| `kurt_intensity` | Cuarto momento estandarizado (exceso) |
+| `p25_intensity`, `p75_intensity` | Percentiles 25° y 75° |
+
+**La entropía de Shannon** es especialmente relevante: valores altos indican imágenes con mucha variedad visual (muchos productos diferentes); valores bajos indican uniformidad (fondo dominante o pocos colores).
+
+## Variables de Textura (GLCM)
+
+La **Matriz de Co-ocurrencia de Niveles de Gris** (GLCM) $\mathbf{P}(i,j,d,\theta)$ cuenta cuántas veces el píxel con intensidad $i$ tiene un vecino con intensidad $j$ a distancia $d$ y ángulo $\theta$.
+
+Se calcula con distancia $d=1$, ángulos $\theta \in \{0°, 90°\}$, 64 niveles (imagen reducida 4× para eficiencia):
+
+| Característica Haralick | Fórmula | Qué mide |
+|---|---|---|
+| Contraste | $\sum_{i,j} (i-j)^2 P(i,j)$ | Variación local de intensidad |
+| Disimilaridad | $\sum_{i,j} |i-j| P(i,j)$ | Diferencia local (menos sensible) |
+| Homogeneidad | $\sum_{i,j} \frac{P(i,j)}{1+|i-j|}$ | Uniformidad local |
+| Energía (ASM) | $\sum_{i,j} P(i,j)^2$ | Uniformidad global |
+| Correlación | $\frac{\sum_{i,j}(i-\mu_i)(j-\mu_j)P(i,j)}{\sigma_i \sigma_j}$ | Linealidad entre vecinos |
+
+```python
+# Python — cálculo de GLCM
+from skimage.feature import graycomatrix, graycoprops
+glcm = graycomatrix(img_cuantizada, distances=[1],
+                    angles=[0, np.pi/2], levels=64, normed=True)
+contraste   = graycoprops(glcm, 'contrast').mean()
+homogeneidad = graycoprops(glcm, 'homogeneity').mean()
+```
+
+## Variables de Bordes
+
+Los **bordes** representan los contornos de los productos y separan objetos del fondo.
+
+**Gradiente de Sobel** (magnitud del gradiente):
+
+$$\|G\| = \sqrt{G_x^2 + G_y^2}$$
+
+donde $G_x$ y $G_y$ son las derivadas parciales estimadas con kernels de Sobel.
+
+**Detector de Canny:** pipeline de: suavizado gaussiano → gradiente Sobel → supresión no-máxima → umbralización por histéresis (50, 150). La densidad de bordes es:
+
+$$\text{edge\_density} = \frac{\text{píxeles de borde}}{H \times W}$$
+
+## Variables Espaciales (Grilla 3×3)
+
+La imagen se divide en 9 regiones iguales (3 filas × 3 columnas). Para cada región $r$:
+
+$$\mu_r = \frac{1}{|r|} \sum_{p \in r} I(p)$$
+
+Esto captura la **distribución espacial de la iluminación** y el contenido visual: si los estantes superiores son más brillantes, la grilla lo refleja.
+
+La **varianza espacial** $\text{var}(\mu_0, \ldots, \mu_8)$ mide cuán heterogéneamente está distribuido el contenido visual en la imagen.
+
+---
+
+# Data Augmentation
+
+## ¿Por qué aumentar los datos?
+
+### Explicación simple
+
+Solo tenemos 102 fotos para entrenar el modelo. Eso es muy poco. La solución es "crear" fotos artificiales a partir de las originales: rotarlas, darles vuelta, cambiarles el brillo. Así en vez de 102 fotos tenemos 102 × 9 = **918 filas** para entrenar el modelo, y este aprende que las características de un producto no cambian cuando la foto está girada o con diferente luz.
+
+### Explicación técnica
+
+Para cada imagen original se generan **9 variantes** mediante transformaciones afines y fotométricas:
+
+| Transformación | Implementación | Propósito |
+|---|---|---|
+| Rotación +90° | `cv2.getRotationMatrix2D(centro, 90, 1.0)` | Invarianza a rotación |
+| Rotación -90° | `cv2.getRotationMatrix2D(centro, -90, 1.0)` | Invarianza a rotación |
+| Rotación 180° | `cv2.getRotationMatrix2D(centro, 180, 1.0)` | Invarianza a inversión |
+| Flip horizontal | `cv2.flip(img, 1)` | Invarianza a espejo |
+| Brillo alto | `cv2.convertScaleAbs(img, α=1.3, β=20)` | Robustez a sobreexposición |
+| Brillo bajo | `cv2.convertScaleAbs(img, α=0.7, β=-20)` | Robustez a subexposición |
+| Perspectiva | `cv2.getPerspectiveTransform` (5% despl.) | Robustez a ángulo |
+| Crop aleatorio | $80\% × 80\%$ → resize | Robustez a zoom |
+
+**Resultado:** $n = 102$ imágenes × 9 variantes = **918 filas** de entrenamiento.
+
+**Efecto estadístico:** el dataset aumentado tiene mayor varianza en el espacio de características $\mathcal{X}$, lo que reduce el overfitting y mejora la capacidad de generalización del modelo.
+
+```r
+# R — visualización del efecto de augmentación en varianza
+df_aug <- read_csv("data/exports/estadisticas_augmentadas.csv")
+df_orig <- df_aug %>% filter(aug_variant == "original")
+df_aug_all <- df_aug
+
+# Comparación de varianza
+tibble(
+  Dataset = c("Original (n=102)", "Augmentado (n=918)"),
+  Varianza_Entropia = c(var(df_orig$entropy), var(df_aug_all$entropy)),
+  Varianza_Edge = c(var(df_orig$edge_density), var(df_aug_all$edge_density))
+)
+```
+
+---
+
+# Modelo Predictivo: XGBoost
+
+## ¿Qué es XGBoost?
+
+### Explicación simple
+
+XGBoost es como un equipo de árbitros que votan juntos para tomar una decisión. Cada "árbitro" (árbol de decisión) mira las características de la foto (brillo, color, bordes) y da su opinión. Al final se combinan todas las opiniones para hacer la predicción. Lo especial es que cada árbitro nuevo aprende de los errores de los anteriores.
+
+### Explicación técnica
+
+**XGBoost** (eXtreme Gradient Boosting) es un método de ensamble que construye árboles de decisión $h_m(\mathbf{x})$ de forma aditiva:
+
+$$\hat{y}_i^{(M)} = \sum_{m=1}^{M} \eta \cdot h_m(\mathbf{x}_i)$$
+
+donde $\eta$ es la tasa de aprendizaje (learning rate) y $M$ el número de árboles.
+
+**Función objetivo regularizada:**
+
+$$\mathcal{L}(\phi) = \sum_i l(y_i, \hat{y}_i) + \sum_m \Omega(h_m)$$
+
+$$\Omega(h) = \gamma T + \frac{1}{2}\lambda \|\mathbf{w}\|^2$$
+
+donde $l$ es la pérdida al cuadrado (regresión), $T$ el número de hojas, y $\lambda$ la regularización L2.
+
+**Parámetros configurables:**
+
+| Parámetro | Rango | Impacto |
+|---|---|---|
+| `n_estimators` | 50–500 | Número de árboles; más = menos sesgo, más varianza |
+| `max_depth` | 2–8 | Complejidad de cada árbol |
+| `learning_rate` | 0.01–0.30 | Contribución de cada árbol |
+
+**Variables objetivo disponibles:**
+
+- `entropy` → proxy de complejidad visual
+- `mean_intensity` → luminosidad promedio
+- `colorfulness` → riqueza cromática
+- `edge_density` → densidad de detalles
+- Variable externa: ventas del Excel (columna seleccionable)
+
+**Métricas de evaluación:**
+
+$$RMSE = \sqrt{\frac{1}{n_{test}}\sum_{i}(\hat{y}_i - y_i)^2}$$
+
+$$R^2 = 1 - \frac{\sum_i(y_i - \hat{y}_i)^2}{\sum_i(y_i - \bar{y})^2}$$
+
+```python
+# Python — entrenamiento
+from xgboost import XGBRegressor
+from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import train_test_split
+
+scaler = StandardScaler()
+X_scaled = scaler.fit_transform(X)
+X_tr, X_te, y_tr, y_te = train_test_split(X_scaled, y, test_size=0.2)
+
+modelo = XGBRegressor(n_estimators=100, max_depth=4,
+                      learning_rate=0.1, random_state=42)
+modelo.fit(X_tr, y_tr)
+```
+
+---
+
+# Explicabilidad: SHAP
+
+## ¿Para qué sirve SHAP?
+
+### Explicación simple
+
+SHAP responde: "¿por qué el modelo predijo este número para esta foto?". Para cada foto, te dice cuánto contribuyó cada característica (el brillo, el color, los bordes) a la predicción. Es como un árbitro que explica su voto: "le puse 7 puntos porque tiene muchos bordes definidos, pero le restamos 2 porque el brillo es bajo".
+
+### Explicación técnica
+
+**SHAP** (SHapley Additive exPlanations, Lundberg & Lee 2017) descompone la predicción de cada muestra en contribuciones aditivas de cada variable, basándose en la teoría de **valores de Shapley** de teoría de juegos cooperativos:
+
+$$\hat{y}_i = \phi_0 + \sum_{j=1}^{p} \phi_{ij}$$
+
+donde $\phi_0 = \mathbb{E}[\hat{y}]$ (valor base) y $\phi_{ij}$ es la contribución marginal de la variable $j$ para la observación $i$:
+
+$$\phi_{ij} = \sum_{S \subseteq \mathcal{F} \setminus \{j\}} \frac{|S|!(p-|S|-1)!}{p!} \left[ f(S \cup \{j\}) - f(S) \right]$$
+
+**Propiedades garantizadas:**
+- **Eficiencia:** $\sum_j \phi_{ij} = \hat{y}_i - \phi_0$
+- **Simetría:** variables con el mismo impacto reciben el mismo $\phi$
+- **Nulidad:** variables sin impacto reciben $\phi = 0$
+- **Aditividad:** $\phi_{A+B} = \phi_A + \phi_B$
+
+**TreeExplainer** es una implementación exacta y eficiente ($O(TLD^2)$) para modelos de árbol.
+
+```python
+# Python — cálculo de SHAP values
+import shap
+explainer = shap.TreeExplainer(modelo_xgboost)
+shap_values = explainer.shap_values(X_test)
+# shap_values[i, j] = contribución de variable j para imagen i
+```
+
+**Gráficos generados:**
+- **Summary plot (beeswarm):** cada punto es una imagen, posición horizontal = valor SHAP, color = valor de la variable
+- **Bar plot:** importancia media $\frac{1}{n}\sum_i |\phi_{ij}|$ por variable
+
+---
+
+# Razonamiento Multimodal con LLM
+
+## ¿Qué hace el modelo de lenguaje?
+
+### Explicación simple
+
+Además de contar y medir, el sistema puede "describirle" la foto a una inteligencia artificial y pedirle que cuente los productos o describa lo que ve. Es como mostrarle una foto a un experto y preguntarle: "¿cuántos productos ves ahí y cómo están organizados?". El modelo que usamos se llama Qwen2.5-VL y entiende tanto texto como imágenes.
+
+### Explicación técnica
+
+**Qwen2.5-VL** es un modelo de lenguaje grande (LLM) multimodal que procesa pares (imagen, texto). Se conecta vía **Ollama API** (servidor local):
+
+```python
+# Python — llamada a Qwen2.5-VL vía Ollama
+import requests, base64
+with open(imagen_path, "rb") as f:
+    img_b64 = base64.b64encode(f.read()).decode()
+
+response = requests.post("http://localhost:11434/api/generate", json={
+    "model": "qwen2.5vl",
+    "prompt": "Cuenta los productos visibles en el estante. ...",
+    "images": [img_b64],
+    "stream": False
+})
+descripcion = response.json()["response"]
+```
+
+El número extraído de la respuesta se usa como **hint de conteo** (peso 0.10 en el consenso final) dado que los LLMs tienden a ser menos precisos que detectores visuales en conteos exactos.
+
+**Fallback:** si Ollama no está corriendo, el sistema genera una descripción automática basada en las estadísticas calculadas.
+
+---
+
+# Estructura de Archivos del Sistema
+
+```
+GRADO/
+├── Home.py                          # Página principal Streamlit
+├── config.py                        # Configuración global (rutas, parámetros)
+├── requirements.txt                 # Dependencias Python
+├── pages/
+│   ├── 1_Carga_de_Imagenes.py       # Gestión del universo de imágenes
+│   ├── 2_Deteccion.py               # Detección YOLOv11 / SAM2 / SAHI
+│   ├── 2b_Pipeline_Profundo.py      # Pipeline multimodal completo
+│   ├── 3_Segmentacion.py            # Visualización de segmentación SAM2
+│   ├── 4_Embeddings_y_Similitud.py  # SigLIP2 + FAISS + ByteTrack
+│   ├── 5_Analisis_Estadistico.py    # Extracción de 50+ variables
+│   ├── 6_Modelo_Predictivo.py       # XGBoost + SHAP
+│   └── 7_Reporte.py                 # Qwen2.5-VL + exportación PDF/Excel
+├── src/
+│   ├── preprocessor.py              # CLAHE, denoising, corrección rotación
+│   ├── detector.py                  # YOLOv11 con caché
+│   ├── precise_detector.py          # SAHI + Watershed + filtros geométricos
+│   ├── segmentor.py                 # SAM2 con caché pickle
+│   ├── embedder.py                  # SigLIP2 embeddings (imagen + texto)
+│   ├── indexer.py                   # FAISS IndexFlatIP + K-means
+│   ├── tracker.py                   # ByteTrack multi-imagen
+│   ├── stats_extractor.py           # 50+ variables estadísticas
+│   ├── pipeline_multimodal.py       # Pipeline 7 etapas unificado
+│   ├── predictor.py                 # XGBoost + StandardScaler
+│   ├── describer.py                 # Qwen2.5-VL + fallback
+│   └── exporter.py                  # PDF (fpdf2) + Excel (openpyxl)
+├── data/
+│   ├── input/                       # Imágenes cargadas (excluido de git)
+│   ├── cache/                       # Caché de detecciones/embeddings
+│   └── exports/                     # CSV, PDF, Excel generados
+└── Fotos/                           # Fotos originales del proyecto
+```
+
+---
+
+# Stack Tecnológico Completo
+
+```{r echo=FALSE}
+library(knitr)
+stack <- data.frame(
+  Libreria = c("streamlit", "ultralytics", "transformers", "torch",
+               "faiss-cpu", "sahi", "xgboost", "shap",
+               "scikit-image", "scikit-learn", "scipy",
+               "opencv-python", "supervision", "fpdf2", "openpyxl",
+               "plotly", "pandas", "numpy"),
+  Version = c(">=1.40", ">=8.3", ">=4.47", "2.5.1+cpu",
+              ">=1.10", ">=0.11", ">=2.1", ">=0.46",
+              ">=0.24", ">=1.5", ">=1.14",
+              ">=4.10", ">=0.25", ">=0.7", ">=3.1",
+              ">=5.24", ">=2.2", "<2.0"),
+  Funcion = c("Interfaz web multipage", "YOLO + SAM2", "SigLIP2",
+              "Inferencia CPU", "Búsqueda vectorial", "Tiling detección",
+              "Modelo predictivo", "Explicabilidad",
+              "GLCM + Watershed", "StandardScaler + split", "Stats",
+              "Visión por computadora", "ByteTrack", "Export PDF",
+              "Export Excel", "Gráficos interactivos", "DataFrames",
+              "Álgebra numérica")
+)
+kable(stack, caption = "Dependencias del sistema")
+```
+
+---
+
+# Flujo Completo de Datos
+
+```
+Fotos (102 JPEG)
+        │
+        ▼
+[Preprocesamiento]
+CLAHE + Bilateral + Hough
+        │
+        ├──────────────────────────────────┐
+        ▼                                  ▼
+[Detección YOLOv11]           [SAM2 + Watershed + Filtros]
+bboxes COCO                    máscaras binarias filtradas
+        │                                  │
+        ├──────────────────────────────────┤
+        ▼                                  ▼
+[Detección SAHI]              [Fusión Cross-Model IoU≥0.30]
+tiles 512px NMM                detecciones consensuadas
+        │                                  │
+        └──────────────────────────────────┘
+                              │
+                ┌─────────────┼─────────────┐
+                ▼             ▼             ▼
+        [SigLIP2]     [Stats 50+]    [Qwen2.5-VL]
+        embeddings    variables      descripción
+        768-dim       por imagen     + conteo LLM
+                │             │
+                ▼             ▼
+          [FAISS KMeans]  [XGBoost]
+          clustering      predicción
+                │             │
+                ▼             ▼
+             [SHAP]      [Conteo Final]
+          explicabilidad  consenso ponderado
+                │             │
+                └──────┬──────┘
+                       ▼
+              [Reporte PDF + Excel]
+```
+
+---
+
+# Limitaciones y Trabajo Futuro
+
+## Limitaciones actuales
+
+- **Tamaño del dataset:** 102 imágenes es un conjunto pequeño para modelos de deep learning; se compensa con augmentación
+- **Sin GPU:** la inferencia en CPU limita la velocidad (SAM2 ~30s/imagen, SigLIP2 ~2s/crop)
+- **YOLO entrenado en COCO:** los productos de ferretería no están en las 80 clases COCO; SAM2 y SAHI compensan este gap
+- **Variable objetivo:** la correlación visual-ventas es un proxy; existen variables confusoras (precio, ubicación, temporada)
+
+## Extensiones posibles
+
+- Fine-tuning de YOLOv11 con anotaciones específicas de ferretería
+- Implementación de CLIP-style contrastive learning con datos propios
+- Series temporales: tracking del estado del estante en el tiempo
+- Integración con sistema de inventario en tiempo real
+
+---
+
+# Referencias
+
+- **YOLOv11**: Jocher, G. et al. (2024). Ultralytics YOLO v11. https://github.com/ultralytics/ultralytics
+- **SAM2**: Ravi, N. et al. (2024). SAM 2: Segment Anything in Images and Videos. Meta AI.
+- **SigLIP2**: Zhai, X. et al. (2023). Sigmoid Loss for Language-Image Pre-Training. ICCV 2023.
+- **SAHI**: Akyon, F.C. et al. (2022). Slicing Aided Hyper Inference for Small Object Detection. ICIP 2022.
+- **XGBoost**: Chen, T. & Guestrin, C. (2016). XGBoost: A Scalable Tree Boosting System. KDD 2016.
+- **SHAP**: Lundberg, S.M. & Lee, S.I. (2017). A Unified Approach to Interpreting Model Predictions. NeurIPS 2017.
+- **FAISS**: Johnson, J. et al. (2019). Billion-scale similarity search with GPUs. IEEE TBIG 2019.
+- **Watershed**: Beucher, S. & Meyer, F. (1993). The morphological approach to segmentation.
+- **CLAHE**: Zuiderveld, K. (1994). Contrast limited adaptive histogram equalization. Graphics Gems IV.
+- **ByteTrack**: Zhang, Y. et al. (2022). ByteTrack: Multi-Object Tracking by Associating Every Detection Box. ECCV 2022.
+
+---
+
+*Documento generado con R Markdown. Para compilar: `rmarkdown::render("documentacion_proyecto.Rmd")`*

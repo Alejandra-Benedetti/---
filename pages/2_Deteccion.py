@@ -66,11 +66,40 @@ with st.expander("⚙️ Parámetros", expanded=True):
             min_solid = st.slider("Solidez mínima", 0.1, 0.9, 0.30, 0.05,
                                   help="Solidez=área_máscara/área_convex_hull. Filtra formas irregulares.")
 
-if st.button("🚀 Ejecutar Detección", type="primary", use_container_width=True):
-    # Limpiar caché previo
+    st.markdown("---")
+    st.markdown("**🔧 Preprocesamiento de imagen**")
+    st.caption("Se aplica antes de la detección para mejorar robustez frente a iluminación variable, ruido y ángulos.")
+    col_pp1, col_pp2, col_pp3 = st.columns(3)
+    with col_pp1:
+        use_clahe = st.checkbox("CLAHE — corrección de iluminación", value=True,
+                                help="Ecualización adaptativa del histograma en espacio LAB. Normaliza sombras y brillos.")
+    with col_pp2:
+        use_denoise = st.checkbox("Filtro bilateral — reducción de ruido", value=True,
+                                  help="Suaviza el ruido preservando bordes de productos.")
+    with col_pp3:
+        use_rotation = st.checkbox("Corrección automática de orientación", value=False,
+                                   help="Detecta la inclinación dominante (Hough) y alinea la imagen.")
+
+if st.button("🚀 Ejecutar Detección", type="primary", width='stretch'):
     from config import CACHE_DIR
-    for f in list(CACHE_DIR.glob("det_*.json")) + list(CACHE_DIR.glob("sahi_*.json")):
+    from src.preprocessor import ImagePreprocessor
+    for f in list(CACHE_DIR.glob("det_*.json")) + list(CACHE_DIR.glob("sahi_*.json")) + list(CACHE_DIR.glob("prep_*.jpg")):
         f.unlink()
+
+    preprocessor = ImagePreprocessor()
+    do_prep = use_clahe or use_denoise or use_rotation
+
+    def get_prep_path(path: str) -> str:
+        """Preprocesa una imagen y la guarda en caché; devuelve la ruta a usar."""
+        if not do_prep:
+            return path
+        img = cv2.imread(path)
+        img = preprocessor.preprocess(img, use_clahe=use_clahe,
+                                      use_denoise=use_denoise,
+                                      use_rotation=use_rotation)
+        out = CACHE_DIR / f"prep_{Path(path).stem}.jpg"
+        cv2.imwrite(str(out), img)
+        return str(out)
 
     bar = st.progress(0)
     status = st.empty()
@@ -82,7 +111,8 @@ if st.button("🚀 Ejecutar Detección", type="primary", use_container_width=Tru
             detector = ObjectDetector(conf=conf, iou=iou)
             for i, path in enumerate(images):
                 status.text(f"YOLOv11 [{i+1}/{len(images)}]: {Path(path).name}")
-                det = detector.detect(path)
+                det = detector.detect(get_prep_path(path))
+                det["image"] = path  # mantener ruta original en resultado
                 st.session_state["detections"][path] = det
                 bar.progress((i + 1) / len(images))
 
@@ -99,8 +129,9 @@ if st.button("🚀 Ejecutar Detección", type="primary", use_container_width=Tru
 
             for i, path in enumerate(images):
                 status.text(f"SAM2 Auto [{i+1}/{len(images)}]: {Path(path).name}")
-                results = sam(path, verbose=False)
-                img_bgr = cv2.imread(path)
+                prep_path = get_prep_path(path)
+                results = sam(prep_path, verbose=False)
+                img_bgr = cv2.imread(prep_path)
                 ih, iw = img_bgr.shape[:2]
 
                 raw_masks = []
@@ -148,7 +179,8 @@ if st.button("🚀 Ejecutar Detección", type="primary", use_container_width=Tru
             for i, path in enumerate(images):
                 status.text(f"SAHI [{i+1}/{len(images)}]: {Path(path).name} "
                             f"(tiles de {slice_sz}px, 20% overlap)")
-                det = detector.detect(path)
+                det = detector.detect(get_prep_path(path))
+                det["image"] = path
                 st.session_state["detections"][path] = det
                 bar.progress((i + 1) / len(images))
 
@@ -189,7 +221,7 @@ if st.session_state["detections"]:
                 labels={"n_objetos": "N° objetos"},
                 marginal="box",
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width='stretch')
         with col2:
             fig2 = px.bar(
                 per_df.sort_values("n_objetos", ascending=False).head(25),
@@ -198,7 +230,7 @@ if st.session_state["detections"]:
                 color="n_objetos", color_continuous_scale="Blues",
             )
             fig2.update_xaxes(tickangle=45, tickfont_size=8)
-            st.plotly_chart(fig2, use_container_width=True)
+            st.plotly_chart(fig2, width='stretch')
 
         # Stats del conteo
         counts = [d["num_detections"] for d in dets.values()]
@@ -229,7 +261,7 @@ if st.session_state["detections"]:
             with col1:
                 st.image(drawn,
                          caption=f"{Path(selected).name} — {det_data['num_detections']} objetos detectados",
-                         use_column_width=True)
+                         width='stretch')
             with col2:
                 st.metric("Objetos", det_data["num_detections"])
                 mode_lbl = det_data.get("mode", "YOLOv11")
@@ -247,7 +279,7 @@ if st.session_state["detections"]:
             "modo": d.get("mode", "YOLOv11"),
         } for p, d in dets.items()]
         st.dataframe(pd.DataFrame(rows).sort_values("n_objetos", ascending=False),
-                     use_container_width=True)
+                     width='stretch')
 
         csv = pd.DataFrame(rows).to_csv(index=False).encode("utf-8")
         st.download_button("📥 Descargar CSV de detecciones", csv,

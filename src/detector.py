@@ -1,8 +1,13 @@
+import re
 import cv2
 import numpy as np
 import json
 from pathlib import Path
 from config import YOLO_MODEL, CONF_THRESHOLD, IOU_THRESHOLD, CACHE_DIR
+
+def _safe_stem(s):
+    return re.sub(r"[^A-Za-z0-9\-_.]", "_", s)
+
 
 
 class ObjectDetector:
@@ -21,7 +26,7 @@ class ObjectDetector:
 
     def detect(self, image_path: str | Path) -> dict:
         image_path = Path(image_path)
-        cache_file = CACHE_DIR / f"det_{image_path.stem}.json"
+        cache_file = CACHE_DIR / f"det_{_safe_stem(image_path.stem)}.json"
 
         if cache_file.exists():
             return json.loads(cache_file.read_text(encoding="utf-8"))

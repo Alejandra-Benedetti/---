@@ -26,7 +26,7 @@ with st.expander("⚙️ Configuración", expanded=True):
     with col2:
         viz_method = st.radio("Reducción de dimensionalidad", ["PCA", "t-SNE"])
 
-if st.button("🚀 Generar Embeddings SigLIP2 e Indexar FAISS", type="primary", use_container_width=True):
+if st.button("🚀 Generar Embeddings SigLIP2 e Indexar FAISS", type="primary", width='stretch'):
     try:
         from src.embedder import VisualEmbedder
         from src.indexer import SimilarityIndexer
@@ -101,7 +101,7 @@ if st.session_state["embeddings"] is not None:
         color_discrete_sequence=px.colors.qualitative.Set2,
     )
     fig.update_traces(marker=dict(size=9, opacity=0.85))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width='stretch')
 
     # Similarity search
     st.divider()
@@ -117,7 +117,7 @@ if st.session_state["embeddings"] is not None:
         cols = st.columns(6)
         for col, res in zip(cols, results):
             with col:
-                st.image(Image.open(res["path"]), use_column_width=True)
+                st.image(Image.open(res["path"]), width='stretch')
                 st.caption(f"Sim: {res['score']:.3f}")
 
     # Cluster distribution
@@ -132,4 +132,4 @@ if st.session_state["embeddings"] is not None:
             color_discrete_sequence=px.colors.qualitative.Set2,
             labels={"x": "Cluster", "y": "N° imágenes"},
         )
-        st.plotly_chart(fig2, use_container_width=True)
+        st.plotly_chart(fig2, width='stretch')
