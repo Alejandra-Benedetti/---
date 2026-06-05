@@ -5,7 +5,9 @@ from PIL import Image
 from config import INPUT_DIR, CACHE_DIR
 
 st.set_page_config(page_title="Carga de Imágenes", layout="wide")
-st.title("📁 Carga y Gestión del Universo de Imágenes")
+from src.ui import apply_styles, sidebar_brand, page_header
+apply_styles(); sidebar_brand()
+page_header("Carga y Gestión de Imágenes", "Subí las fotos de góndolas de ferretería para iniciar el análisis", "📁")
 
 if "images" not in st.session_state:
     st.session_state["images"] = []
@@ -89,18 +91,31 @@ with tab_view:
 
         # Management
         if st.button("🗑️ Limpiar caché de procesamiento", help="Elimina resultados guardados para reprocesar"):
+            skipped = 0
             for f in CACHE_DIR.glob("*"):
-                f.unlink()
-            st.success("Caché limpiado")
+                try:
+                    f.unlink()
+                except PermissionError:
+                    skipped += 1
+            if skipped:
+                st.warning(f"Caché limpiado ({skipped} archivo(s) en uso no pudieron eliminarse — cerrá los modelos y reintentá)")
+            else:
+                st.success("Caché limpiado")
 
         if st.button("🗑️ Eliminar todas las imágenes cargadas", type="secondary"):
+            skipped = 0
             for f in INPUT_DIR.glob("*"):
-                f.unlink()
+                try:
+                    f.unlink()
+                except PermissionError:
+                    skipped += 1
             st.session_state["images"] = []
             for key in ["detections", "segmentations", "embeddings",
                         "cluster_labels", "indexer", "stats_df", "descriptions"]:
                 if key in st.session_state:
                     st.session_state[key] = {} if key in ("detections", "segmentations", "descriptions") else None
+            if skipped:
+                st.warning(f"{skipped} imagen(es) en uso no pudieron eliminarse — los modelos todavía las tienen abiertas. Reiniciá el servidor Streamlit (Ctrl+C y volvé a correr) para liberar los archivos.")
             st.rerun()
 
         st.divider()

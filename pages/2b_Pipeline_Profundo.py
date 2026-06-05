@@ -7,11 +7,10 @@ import plotly.express as px
 from src.pipeline_multimodal import draw_boxes
 
 st.set_page_config(page_title="Pipeline Multimodal", layout="wide")
-st.title("🔬 Pipeline Multimodal Profundo")
-st.caption(
-    "Preprocesamiento → Detección ×3 → Embeddings → Clasificación → "
-    "Razonamiento LLM → Fusión cross-model → Conteo final"
-)
+from src.ui import apply_styles, sidebar_brand, page_header
+apply_styles(); sidebar_brand()
+page_header("Pipeline Multimodal Profundo",
+            "Preprocesamiento → Detección ×3 → Embeddings → Clasificación → Fusión → Conteo final", "🔬")
 
 for _k, _v in [("images", []), ("pipeline_results", {})]:
     if _k not in st.session_state:
@@ -204,12 +203,26 @@ if inspect_path:
     img_bgr = r["img_bgr"]
     h_img, w_img = img_bgr.shape[:2]
 
-    tab_det, tab_fused, tab_clf, tab_llm = st.tabs([
+    tab_pre, tab_det, tab_fused, tab_clf, tab_llm = st.tabs([
+        "🔬 Preprocesamiento",
         "🎯 Detecciones por modelo",
         "🔗 Fusión cross-model",
         "🏷️ Clasificación de crops",
         "🧠 Razonamiento LLM",
     ])
+
+    # ── Tab 0: Preprocesamiento ───────────────────────────────────────────────
+    with tab_pre:
+        st.caption("Imagen enviada a los detectores (preprocesada) vs. original.")
+        img_orig_pre = cv2.imread(r["image_path"])
+        if img_orig_pre is not None:
+            cp1, cp2 = st.columns(2)
+            cp1.image(cv2.cvtColor(img_orig_pre, cv2.COLOR_BGR2RGB),
+                      caption="🔴 Original", width="stretch")
+            cp2.image(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB),
+                      caption="🟢 Preprocesada (enviada a YOLO / SAHI / SAM2)", width="stretch")
+        else:
+            st.info("No se pudo cargar la imagen original.")
 
     # ── Tab 1: Detecciones por modelo ─────────────────────────────────────────
     with tab_det:

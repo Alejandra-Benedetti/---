@@ -14,6 +14,8 @@ Etapas:
 import cv2
 import numpy as np
 import time
+import hashlib
+import json as _json
 from pathlib import Path
 from config import CACHE_DIR
 
@@ -110,7 +112,13 @@ class MultimodalPipeline:
         # Sanitizar nombre: espacios y caracteres especiales causan errno 22 en Windows
         safe = "".join(c if c.isalnum() or c in "-_." else "_"
                        for c in Path(image_path).stem)
-        out = CACHE_DIR / f"mp_{safe}.jpg"
+        # Incluir hash del config de preprocesamiento para evitar colisiones de caché
+        # al cambiar CLAHE/bilateral/rotación entre ejecuciones
+        cfg_hash = hashlib.md5(_json.dumps(
+            {k: cfg.get(k) for k in ("clahe", "denoise", "rotation")},
+            sort_keys=True,
+        ).encode()).hexdigest()[:6]
+        out = CACHE_DIR / f"mp_{safe}_{cfg_hash}.jpg"
         cv2.imwrite(str(out), preprocessed)
         return preprocessed, str(out)
 

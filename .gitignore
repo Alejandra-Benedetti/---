@@ -9,7 +9,7 @@ data/models/
 data/exports/
 *.pt
 *.onnx
-.streamlit/
+.streamlit/secrets.toml
 
 # Datos grandes / personales
 Fotos/

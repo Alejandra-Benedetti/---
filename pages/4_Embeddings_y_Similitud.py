@@ -85,12 +85,19 @@ if st.session_state["embeddings"] is not None:
     from sklearn.decomposition import PCA
     from sklearn.manifold import TSNE
 
+    if len(embeddings) < 2:
+        st.warning("Se necesitan al menos 2 imágenes con embeddings para visualizar el espacio.")
+        st.stop()
+
     with st.spinner(f"Calculando {viz_method}..."):
         if viz_method == "PCA":
-            coords = PCA(n_components=2).fit_transform(embeddings)
+            n_comp = min(2, len(embeddings), embeddings.shape[1])
+            coords = PCA(n_components=n_comp).fit_transform(embeddings)
+            if coords.shape[1] == 1:
+                coords = np.hstack([coords, np.zeros((len(coords), 1))])
         else:
             perp = min(30, len(embeddings) - 1)
-            coords = TSNE(n_components=2, perplexity=perp, random_state=42).fit_transform(embeddings)
+            coords = TSNE(n_components=2, perplexity=max(1, perp), random_state=42).fit_transform(embeddings)
 
     fig = px.scatter(
         x=coords[:, 0], y=coords[:, 1],

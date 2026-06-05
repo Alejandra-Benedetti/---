@@ -4,7 +4,9 @@ import pandas as pd
 from PIL import Image
 
 st.set_page_config(page_title="Reporte y Exportación", layout="wide")
-st.title("📄 Reporte e Interpretación — Qwen2.5-VL + Exportación")
+from src.ui import apply_styles, sidebar_brand, page_header
+apply_styles(); sidebar_brand()
+page_header("Reporte e Interpretación", "Generación de descripciones con Qwen2.5-VL y exportación de resultados", "📄")
 
 # Inicializar todas las claves necesarias
 for _k, _v in [("images", []), ("descriptions", {}), ("detections", {}),
